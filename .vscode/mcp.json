@@ -1,0 +1,9 @@
+{
+  "servers": {
+    "minimax-h3": {
+      "type": "stdio",
+      "command": "python3",
+      "args": ["${workspaceFolder}/mcp_server.py"]
+    }
+  }
+}

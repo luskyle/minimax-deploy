@@ -1,0 +1,6 @@
+{
+  "profile": "standard",
+  "model_dir": "models",
+  "source_dir": "stable-diffusion.cpp",
+  "runtime_dir": "."
+}
