@@ -180,6 +180,86 @@ python3 /your/path/minimax-deploy/mcp_server.py
 stdio 的 stdout 只用于 MCP JSON-RPC；推理日志不会写入协议通道。
 MCP 本身无需 HTTP 服务或额外 Python 依赖。
 
+## 可选：MMax Video Studio 桌面 UI 子模块
+
+[mmax-video](https://github.com/luskyle/mmax-video) 以 Git 子模块保存在
+[mmax-video/](./mmax-video/)，源码、提交历史和发布流程仍属于独立仓库。
+主项目只记录 UI 的提交版本，不复制 UI 的历史或依赖。
+
+### 获取与同步
+
+首次下载完整项目：
+
+```bash
+git clone --recurse-submodules https://github.com/luskyle/minimax-deploy.git
+cd minimax-deploy
+```
+
+已有项目获取主项目记录的 UI 版本：
+
+```bash
+git submodule update --init --recursive mmax-video
+```
+
+同步其他人已提交的主项目和 UI 版本：
+
+```bash
+git pull --recurse-submodules
+git submodule update --init --recursive mmax-video
+```
+
+主动升级到 UI `main` 分支最新版（先确认子模块没有未提交修改）：
+
+```bash
+git submodule update --remote --merge mmax-video
+git diff --submodule
+git add mmax-video
+git commit -m "Update MMax Video Studio submodule"
+```
+
+子模块**不会自动追随最新版**；升级验证后提交主项目的版本指针，其他机器才能复现。
+如果修改 UI 源码，先在 UI 仓库提交并推送，再在主项目提交指针，
+不要让主项目引用只存在本机的 UI 提交。推送前可用
+`git push --recurse-submodules=check` 检查子模块提交是否已发布。
+
+本机需要 Clash 代理时，可在单次 Git 命令添加
+`-c http.proxy=http://127.0.0.1:7897`，例如：
+
+```bash
+git -c http.proxy=http://127.0.0.1:7897 submodule update --init --recursive mmax-video
+```
+
+此端口是本机配置，不是项目依赖；其他机器按自己的网络配置使用。
+
+### UI 启动与本地对接
+
+UI 是 Linux Electron 桌面应用，不是网页服务。源码启动需要 Node.js 22.12+ 和 npm：
+
+```bash
+cd mmax-video
+npm ci
+npm run install:electron
+npm start
+```
+
+Electron 下载失败时可显式使用 UI 文档给出的镜像：
+
+```bash
+ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ npm run install:electron
+```
+
+先按上面的步骤构建 CUDA 推理器并下载 `hyperflow` 预设。
+在 UI 设置中选择**主项目目录**（包含 `generate.sh` 和 `deploy.py`），
+不要选子模块目录。创作工作区需选择主项目以外的位置，例如 `~/Videos/mmax-workspaces`。
+UI 导出还要求安装目录中的 `build-deps/root/usr/bin/ffmpeg` 或系统 `PATH` 中的
+FFmpeg；新机器需按 [UI 说明](./mmax-video/README.md) 准备，本项目构建脚本不会安装它。
+
+UI 直接调用 `generate.sh --profile hyperflow`，不需要启动 HTTP API。
+新任务支持 5／10／14 秒和 256–1344 的 32 倍数尺寸；部署入口的 345 帧上限
+不足以生成完整 15 秒。旧的 15 秒及大尺寸工作区记录仍可查看。
+设置页面使用部署入口的 dry-run 检查推理器和模型路径，但不检测显存；
+创作结果、日志和导出视频保存在选择的工作区中。
+
 ## 可选：本地视频 HTTP API
 
 仅提供本地 FL2VA 实际可用的视频生成和任务管理接口，路径及任务结构参考

@@ -1,0 +1,4 @@
+[submodule "mmax-video"]
+	path = mmax-video
+	url = https://github.com/luskyle/mmax-video.git
+	branch = main
