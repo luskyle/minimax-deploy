@@ -154,6 +154,16 @@ CLI 显式 `--profile` 优先，其次环境变量，再次本地配置，最后
 `doctor` 按当前预设清单检查大小／SHA256。自定义权重必须与该清单相符才能通过校验；
 自行替换模型不保证与选定采样预设兼容。
 
+桌面 UI 等本地客户端可读取实际配置和能力，不访问 GPU 或要求模型已安装：
+
+```bash
+python3 deploy.py inspect --profile hyperflow
+```
+
+返回 JSON `schema_version=1`，包含 `settings`（预设与解析后的绝对路径）、
+`engine_commit` 和 `capabilities`（CUDA、预设步数范围、帧数／尺寸约束等）。
+这不是就绪检查；仍需执行 dry-run、doctor 或实际生成验证。
+
 ## 可选：MCP Agent 接口
 
 VS Code 使用 [.vscode/mcp.json](./.vscode/mcp.json)，以
@@ -254,10 +264,15 @@ ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ npm run install:electron
 UI 导出还要求安装目录中的 `build-deps/root/usr/bin/ffmpeg` 或系统 `PATH` 中的
 FFmpeg；新机器需按 [UI 说明](./mmax-video/README.md) 准备，本项目构建脚本不会安装它。
 
-UI 直接调用 `generate.sh --profile hyperflow`，不需要启动 HTTP API。
+UI 直接调用 `generate.sh`，不需要启动 HTTP API。设置页支持选择 Standard（1–20 步）
+或 HyperFlow（固定 6 步），配置模型、推理器、运行目录、CUDA 和 FFmpeg 路径，
+并执行环境诊断、SHA256 校验、CUDA 构建及模型下载（下载前确认许可证）。
+设置保存在桌面应用中，只作用于它的后续操作，不改写本项目配置或其他 API／MCP 客户端。
+构建与下载不会自动执行，不会安装系统软件或修改驱动。
 新任务支持 5／10／14 秒和 256–1344 的 32 倍数尺寸；部署入口的 345 帧上限
 不足以生成完整 15 秒。旧的 15 秒及大尺寸工作区记录仍可查看。
-设置页面使用部署入口的 dry-run 检查推理器和模型路径，但不检测显存；
+设置页面使用 `inspect` 显示实际配置，dry-run 检查推理器和模型路径；
+显存、内存及模型完整性通过诊断／校验按钮另行检查。
 创作结果、日志和导出视频保存在选择的工作区中。
 
 ## 可选：本地视频 HTTP API

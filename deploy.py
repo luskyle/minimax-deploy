@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import fcntl
 import hashlib
 import json
@@ -84,6 +84,26 @@ def settings(profile: str | None = None) -> Settings:
 
 def model_paths(config: Settings) -> tuple[Path, ...]:
     return config.diffusion_model, config.text_encoder, config.video_vae, config.audio_vae
+
+
+def inspect_configuration(config: Settings) -> dict:
+    """Describe effective configuration without requiring an installed engine."""
+    return {
+        "schema_version": 1,
+        "settings": {key: str(value) for key, value in asdict(config).items()},
+        "engine_commit": ENGINE_COMMIT,
+        "capabilities": {
+            "backend": "cuda",
+            "profiles": {
+                "standard": {"default_steps": 20, "min_steps": 1, "max_steps": 20},
+                "hyperflow": {"default_steps": 6, "min_steps": 6, "max_steps": 6},
+            },
+            "fps": 24, "width_height": {"min": 256, "max": 1344, "multiple": 32},
+            "frames": {"min": 124, "max": 345, "multiple": 17, "offset": 5},
+            "max_prompt_characters": MAX_PROMPT_CHARACTERS,
+            "first_frame": True, "last_frame": True, "audio_generated": True,
+        },
+    }
 
 
 def require_models(config: Settings) -> None:
@@ -354,6 +374,8 @@ def main() -> int:
     doctor_parser = subparsers.add_parser("doctor", help="Check CUDA, memory, disk and model files")
     doctor_parser.add_argument("--profile", choices=PROFILES)
     doctor_parser.add_argument("--checksum", action="store_true")
+    inspect_parser = subparsers.add_parser("inspect", help="Print effective configuration and capabilities as JSON; no GPU or model access")
+    inspect_parser.add_argument("--profile", choices=PROFILES)
     generate_parser = subparsers.add_parser("generate", help="Generate a WebM with CUDA")
     generate_parser.add_argument("prompt")
     generate_parser.add_argument("output", nargs="?")
@@ -369,7 +391,9 @@ def main() -> int:
         parser.error(f"unrecognized arguments: {' '.join(extra)}")
     profile = getattr(args, "profile", None)
     config = settings(None if profile == "all" else profile)
-    if args.action == "build":
+    if args.action == "inspect":
+        print(json.dumps(inspect_configuration(config)))
+    elif args.action == "build":
         build(config, args.jobs, args.cuda_architectures)
     elif args.action == "download":
         download(config, profile or config.profile, args.accept_license)

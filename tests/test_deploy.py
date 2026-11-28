@@ -87,6 +87,21 @@ class DeploymentTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "overriding"):
             deploy.generation_command(self.config, "fox", self.root / "fox.webm", extra=["--backend=vulkan0"])
 
+    def test_inspect_resolves_configuration_without_requiring_models(self):
+        self.config.video_vae.unlink()
+        with patch.dict(os.environ, {"MINIMAX_H3_MODEL_DIR": "custom-models"}):
+            info = deploy.inspect_configuration(deploy.settings("hyperflow"))
+        self.assertEqual(info["schema_version"], 1)
+        self.assertEqual(info["settings"]["model_dir"], str(self.root / "custom-models"))
+        self.assertEqual(info["settings"]["profile"], "hyperflow")
+        caps = info["capabilities"]
+        for profile, rule in caps["profiles"].items():
+            deploy.validate_generation(256, 1344, 345, rule["default_steps"], -1, profile)
+            for steps in (rule["min_steps"] - 1, rule["max_steps"] + 1):
+                with self.assertRaises(ValueError):
+                    deploy.validate_generation(256, 1344, 345, steps, -1, profile)
+        self.assertEqual(json.loads(json.dumps(info)), info)
+
     def test_larger_canvas_is_not_artificially_capped(self):
         command = deploy.generation_command(
             deploy.settings("hyperflow"), "fox", self.root / "fox.webm", width=1088, height=608,
