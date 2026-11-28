@@ -359,22 +359,22 @@ python3 api_server.py --port 8080
 
 ### 可用接口与生成控制
 
-| 接口／控制 | 用途 |
-| --- | --- |
-| `POST /v2/video_generation` | 创建异步任务，返回 `task_id` |
-| `GET /v2/query/video_generation/{task_id}` | 状态、错误、产物 URL；支持创建时的 `response_format=task/flat` |
-| `GET /v2/query/video_generation` | 最近 7 天内的任务，分页及状态／ID 过滤 |
-| `DELETE /v2/video_generation/{task_id}` | queued 取消；succeeded／failed 删除记录；running／cancelled 拒绝，遵循官方状态规则 |
-| `GET /local/files/{task_id}` | 下载已成功生成的本地视频，携带 Bearer token |
-| `GET /local/capabilities` | 返回当前可用接口、请求字段和生成控制 |
-| 文生视频、首帧、尾帧、首尾帧 | 支持 `content[]`；图片仅支持 PNG／JPEG／WEBP base64 data URI |
-| `resolution=768P` | 短边 768，另一边向下对齐 32；超出本地宽高范围报错，显存不足仍可能失败 |
-| 本地低显存画幅 | 扩展 `resolution=local`、`local.width/height`，明确返回真实尺寸，不冒充 768P |
-| 时长 | 请求整数 5–15 秒；映射为最近的合法 `17n+5` 帧，范围 124–345，`local.actual_duration` 返回实际时长 |
-| `local.profile` | `standard` 原剪枝 Q4 或 `hyperflow` 六步蒸馏 Q4 |
-| `local.width/height` | 256–1344 范围的 32 的倍数，仅用于 `resolution=local` |
-| `local.seed` | `-1` 随机或固定的非负 32 位整数 |
-| `local.steps` | standard：1–20；hyperflow：必须为 6 |
+| 接口／控制                                   | 用途                                                                                                    |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `POST /v2/video_generation`                | 创建异步任务，返回 `task_id`                                                                          |
+| `GET /v2/query/video_generation/{task_id}` | 状态、错误、产物 URL；支持创建时的 `response_format=task/flat`                                        |
+| `GET /v2/query/video_generation`           | 最近 7 天内的任务，分页及状态／ID 过滤                                                                  |
+| `DELETE /v2/video_generation/{task_id}`    | queued 取消；succeeded／failed 删除记录；running／cancelled 拒绝，遵循官方状态规则                      |
+| `GET /local/files/{task_id}`               | 下载已成功生成的本地视频，携带 Bearer token                                                             |
+| `GET /local/capabilities`                  | 返回当前可用接口、请求字段和生成控制                                                                    |
+| 文生视频、首帧、尾帧、首尾帧                 | 支持 `content[]`；图片仅支持 PNG／JPEG／WEBP base64 data URI                                          |
+| `resolution=768P`                          | 短边 768，另一边向下对齐 32；超出本地宽高范围报错，显存不足仍可能失败                                   |
+| 本地低显存画幅                               | 扩展 `resolution=local`、`local.width/height`，明确返回真实尺寸，不冒充 768P                        |
+| 时长                                         | 请求整数 5–15 秒；映射为最近的合法 `17n+5` 帧，范围 124–345，`local.actual_duration` 返回实际时长 |
+| `local.profile`                            | `standard` 原剪枝 Q4 或 `hyperflow` 六步蒸馏 Q4                                                     |
+| `local.width/height`                       | 256–1344 范围的 32 的倍数，仅用于 `resolution=local`                                                 |
+| `local.seed`                               | `-1` 随机或固定的非负 32 位整数                                                                       |
+| `local.steps`                              | standard：1–20；hyperflow：必须为 6                                                                    |
 
 请求字段仅有 `model/content/resolution/duration/ratio/response_format/local`。
 输出包含视频与音频；不提供不能生效的音频开关、水印、回调或云端扩写参数。
