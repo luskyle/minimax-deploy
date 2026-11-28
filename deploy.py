@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parent
 ENGINE_REPOSITORY = "https://github.com/leejet/stable-diffusion.cpp.git"
 ENGINE_COMMIT = "532d2c15c430a785a712b2d94281f04e733008a4"
 PROFILES = ("standard", "hyperflow")
+MAX_PROMPT_CHARACTERS = 7000
 MODEL_NAMES = {
     "standard": "minimax_h3_fl2va_pruned-Q4_K_M.gguf",
     "hyperflow": "minimax_h3_fl2va_hyperflow_flash_14b-Q4_K_M.gguf",
@@ -111,8 +112,8 @@ def generation_command(
     config: Settings, prompt: str, output: Path, width: int = 640, height: int = 384,
     frames: int = 124, steps: int | None = None, seed: int = -1, extra: list[str] | None = None,
 ) -> list[str]:
-    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 4000:
-        raise ValueError("prompt must be a non-empty string of no more than 4000 characters.")
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_PROMPT_CHARACTERS:
+        raise ValueError(f"prompt must be a non-empty string of no more than {MAX_PROMPT_CHARACTERS} characters.")
     count = steps if steps is not None else (6 if config.profile == "hyperflow" else 20)
     validate_generation(width, height, frames, count, seed, config.profile)
     if output.suffix.lower() != ".webm":

@@ -4,6 +4,7 @@
 /outputs/
 /logs/
 /agent-jobs/
+/api/
 /config.local.json
 *.lock
 *.part

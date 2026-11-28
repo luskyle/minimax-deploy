@@ -13,7 +13,7 @@ from pathlib import Path
 from threading import Thread
 from typing import Any
 
-from deploy import GenerationBusyError, cuda_environment, generation_command, generation_lock, settings, validate_generation
+from deploy import MAX_PROMPT_CHARACTERS, GenerationBusyError, cuda_environment, generation_command, generation_lock, settings, validate_generation
 
 ROOT = Path(__file__).resolve().parent
 CONFIG = settings()
@@ -44,8 +44,8 @@ def start_generation(arguments: dict[str, Any]) -> str:
     prompt = arguments.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("prompt must be a non-empty string.")
-    if len(prompt) > 4000:
-        raise ValueError("prompt must be no more than 4000 characters.")
+    if len(prompt) > MAX_PROMPT_CHARACTERS:
+        raise ValueError(f"prompt must be no more than {MAX_PROMPT_CHARACTERS} characters.")
 
     config = settings(arguments.get("profile"))
     if config.runtime_dir != CONFIG.runtime_dir:

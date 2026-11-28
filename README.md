@@ -2,12 +2,14 @@
 
 使用 NVIDIA CUDA 和 [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)
 在本地运行社区剪枝／量化的 **MiniMax H3 FL2VA 视频与音频生成模型**。
-提供命令行、模型下载校验和可选 MCP Agent 工具；不是 MiniMax 聊天模型或云 API。
+提供命令行、模型下载校验、可选 MCP Agent 工具和本地视频 HTTP API；
+不是 MiniMax 聊天模型或官方云服务。
 **仅支持 Linux + NVIDIA CUDA，不提供 Vulkan 后端。**
 
 ## 硬件与软件
 
-- Python **3.10+**，仅使用标准库，无需安装 PyTorch 或 ComfyUI。
+- Python **3.10+**。CLI／MCP 仅使用标准库；可选 HTTP API 使用 Pillow 验证输入图片。
+  无需安装 PyTorch 或 ComfyUI。
 - Git、CMake **3.18+**、C/C++ 编译器、curl。
 - NVIDIA 驱动与 CUDA Toolkit（需要 `nvcc`）。本机已验证 CUDA **12.8**、
   GCC 13、RTX A2000 12GB、Ubuntu 24.04；其他组合需要自行验证。
@@ -71,10 +73,10 @@ CUDA_HOME="$PWD/build-deps/cuda-12.8" python3 deploy.py build --jobs 2
 
 ## 生成预设
 
-| 预设 | 扩散模型 | 默认采样 |
-|---|---|---|
-| `standard`（默认） | 社区剪枝 FL2VA Q4_K_M | 20 步，保留引擎默认采样方法 |
-| `hyperflow` | HyperFlow H3 Flash 14B Q4_K_M | 6 步、Euler、`hyperflow-h3-flash-6` sigma |
+| 预设                 | 扩散模型                      | 默认采样                                    |
+| -------------------- | ----------------------------- | ------------------------------------------- |
+| `standard`（默认） | 社区剪枝 FL2VA Q4_K_M         | 20 步，保留引擎默认采样方法                 |
+| `hyperflow`        | HyperFlow H3 Flash 14B Q4_K_M | 6 步、Euler、`hyperflow-h3-flash-6` sigma |
 
 HyperFlow 是独立的社区压缩蒸馏模型，**不是 LoRA**；两套预设共享文本编码器和 VAEs。
 六步 sigma 包含所需 flow shift，不能只把 standard 的步数改成 6。
@@ -130,18 +132,18 @@ cp config.example.json config.local.json
 不是以调用时的工作目录为基准。`config.local.json` 不提交 Git。
 CLI 显式 `--profile` 优先，其次环境变量，再次本地配置，最后项目默认值。
 
-| 配置键 | 对应环境变量 | 默认值 |
-|---|---|---|
-| `profile` | `MINIMAX_H3_PROFILE` | `standard` |
-| `model_dir` | `MINIMAX_H3_MODEL_DIR` | `models` |
-| `source_dir` | `MINIMAX_H3_SOURCE_DIR` | `stable-diffusion.cpp` |
-| `build_dir` | `MINIMAX_H3_BUILD_DIR` | 源码目录下 `build-cuda` |
-| `sd_cli` | `MINIMAX_H3_SD_CLI` | 构建目录下 `bin/sd-cli` |
-| `runtime_dir` | `MINIMAX_H3_RUNTIME_DIR` | 项目目录 |
-| `diffusion_model` | `MINIMAX_H3_DIFFUSION_MODEL` | 当前预设的扩散模型 |
-| `text_encoder` | `MINIMAX_H3_TEXT_ENCODER` | 模型目录下 Q4 文本编码器 |
-| `video_vae` | `MINIMAX_H3_VIDEO_VAE` | 模型目录下视频 VAE |
-| `audio_vae` | `MINIMAX_H3_AUDIO_VAE` | 模型目录下音频 VAE |
+| 配置键              | 对应环境变量                   | 默认值                    |
+| ------------------- | ------------------------------ | ------------------------- |
+| `profile`         | `MINIMAX_H3_PROFILE`         | `standard`              |
+| `model_dir`       | `MINIMAX_H3_MODEL_DIR`       | `models`                |
+| `source_dir`      | `MINIMAX_H3_SOURCE_DIR`      | `stable-diffusion.cpp`  |
+| `build_dir`       | `MINIMAX_H3_BUILD_DIR`       | 源码目录下 `build-cuda` |
+| `sd_cli`          | `MINIMAX_H3_SD_CLI`          | 构建目录下 `bin/sd-cli` |
+| `runtime_dir`     | `MINIMAX_H3_RUNTIME_DIR`     | 项目目录                  |
+| `diffusion_model` | `MINIMAX_H3_DIFFUSION_MODEL` | 当前预设的扩散模型        |
+| `text_encoder`    | `MINIMAX_H3_TEXT_ENCODER`    | 模型目录下 Q4 文本编码器  |
+| `video_vae`       | `MINIMAX_H3_VIDEO_VAE`       | 模型目录下视频 VAE        |
+| `audio_vae`       | `MINIMAX_H3_AUDIO_VAE`       | 模型目录下音频 VAE        |
 
 另有 `CUDA_HOME`、`MINIMAX_H3_CUDA_ARCHITECTURES`（构建架构列表）和
 `HF_ENDPOINT`（下载 endpoint）。`MINIMAX_H3_BACKEND` 不再用于切换；
@@ -176,19 +178,114 @@ python3 /your/path/minimax-deploy/mcp_server.py
 ```
 
 stdio 的 stdout 只用于 MCP JSON-RPC；推理日志不会写入协议通道。
-无需 HTTP 服务或额外 Python 依赖。
+MCP 本身无需 HTTP 服务或额外 Python 依赖。
+
+## 可选：本地视频 HTTP API
+
+仅提供本地 FL2VA 实际可用的视频生成和任务管理接口，路径及任务结构参考
+MiniMax 视频 V2 文档。运行均在本机，不调用云 API，不保留云端能力的占位入口。
+`model=MiniMax-H3` 标识本地 FL2VA，具体权重由 `local.profile` 选择。
+
+```bash
+python3 -m pip install -r requirements-api.txt
+
+# 生成本地服务鉴权 token；不是 MiniMax 云 API Key，不要提交 Git。
+export MINIMAX_LOCAL_API_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+python3 api_server.py --port 8080
+```
+
+服务仅监听 `127.0.0.1`，所有接口和下载均需 Bearer 鉴权，不适合直接暴露公网。
+本地 token 最少 16 字符；启动前仍应使用 `deploy.py doctor` 检查 CUDA／模型。
+停服会等待正在运行的推理完成，不强杀其他进程。
+
+### 可用接口与生成控制
+
+| 接口／控制 | 用途 |
+| --- | --- |
+| `POST /v2/video_generation` | 创建异步任务，返回 `task_id` |
+| `GET /v2/query/video_generation/{task_id}` | 状态、错误、产物 URL；支持创建时的 `response_format=task/flat` |
+| `GET /v2/query/video_generation` | 最近 7 天内的任务，分页及状态／ID 过滤 |
+| `DELETE /v2/video_generation/{task_id}` | queued 取消；succeeded／failed 删除记录；running／cancelled 拒绝，遵循官方状态规则 |
+| `GET /local/files/{task_id}` | 下载已成功生成的本地视频，携带 Bearer token |
+| `GET /local/capabilities` | 返回当前可用接口、请求字段和生成控制 |
+| 文生视频、首帧、尾帧、首尾帧 | 支持 `content[]`；图片仅支持 PNG／JPEG／WEBP base64 data URI |
+| `resolution=768P` | 短边 768，另一边向下对齐 32；超出本地宽高范围报错，显存不足仍可能失败 |
+| 本地低显存画幅 | 扩展 `resolution=local`、`local.width/height`，明确返回真实尺寸，不冒充 768P |
+| 时长 | 请求整数 5–15 秒；映射为最近的合法 `17n+5` 帧，范围 124–345，`local.actual_duration` 返回实际时长 |
+| `local.profile` | `standard` 原剪枝 Q4 或 `hyperflow` 六步蒸馏 Q4 |
+| `local.width/height` | 256–1344 范围的 32 的倍数，仅用于 `resolution=local` |
+| `local.seed` | `-1` 随机或固定的非负 32 位整数 |
+| `local.steps` | standard：1–20；hyperflow：必须为 6 |
+
+请求字段仅有 `model/content/resolution/duration/ratio/response_format/local`。
+输出包含视频与音频；不提供不能生效的音频开关、水印、回调或云端扩写参数。
+未注册的端点返回 HTTP 404，未知参数及超出本地范围的值返回 HTTP 400，
+不忽略参数、不降档、不自动切换模型。
+所有错误为带 `type/error/request_id` 的 JSON；不要把 HTTP 200 的 task 创建结果当成生成成功。
+任务状态为 `queued/running/succeeded/failed/cancelled`。
+prompt 上限 7000 字符（CLI／MCP 同步使用），图片 256–5760 像素、比例 0.4–2.5、
+单图最多 30 MiB，请求最多 64 MiB；非法数据在启动推理前拒绝。
+
+### 创建、查询、下载
+
+以下为本地保守画幅示例：
+
+```bash
+curl -sS http://127.0.0.1:8080/v2/video_generation \
+  -H "Authorization: Bearer $MINIMAX_LOCAL_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "MiniMax-H3",
+    "content": [{"type": "text", "text": "A red fox walks in snow. Soft footsteps."}],
+    "resolution": "local", "duration": 5, "ratio": "16:9",
+    "local": {"profile": "hyperflow", "width": 640, "height": 384, "seed": 42}
+  }'
+
+# 将返回的 task_id 填入以下占位符。
+curl -sS "http://127.0.0.1:8080/v2/query/video_generation/<task_id>" \
+  -H "Authorization: Bearer $MINIMAX_LOCAL_API_KEY"
+curl -sS "http://127.0.0.1:8080/v2/query/video_generation?page_num=1&page_size=20&filter.status=succeeded" \
+  -H "Authorization: Bearer $MINIMAX_LOCAL_API_KEY"
+
+# 成功后 content.url 指向本地下载端点；必须携带同一 token。
+curl -f "http://127.0.0.1:8080/local/files/<task_id>" \
+  -H "Authorization: Bearer $MINIMAX_LOCAL_API_KEY" -o downloaded.webm
+curl -X DELETE "http://127.0.0.1:8080/v2/video_generation/<task_id>" \
+  -H "Authorization: Bearer $MINIMAX_LOCAL_API_KEY"
+```
+
+图生视频的 `content` 添加
+`{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}, "role":"first_frame"}`，
+尾帧用 `last_frame`；不填 role 的单图默认首帧。
+图生视频按首张图适配比例，忽略传入的 ratio，首尾帧比例必须匹配。
+宽高对齐、帧数离散会改变精确比例／时长，查询返回真实 `ratio` 与 `local` 元数据。
+`usage` 不返回：本地没有官方 token／费用计量，不能伪造云端用量。
+
+任务数据库、上传帧、输出和日志保存到配置运行目录下的 `api/`，不提交 Git。
+每个任务目录保留 `generation.log`；删除接口只删除任务记录，不删除本地文件，
+也不会删除旧的 CLI／MCP 产物。任务查询窗口为 7 天，过期文件需自行按需清理。
+队列最多 16 个 queued／running 任务，同一运行目录的 CUDA 推理串行；
+CLI／MCP 占用生成锁时 API 任务等待。服务重启保留 queued 任务，
+中断的 running 任务在 GPU 锁释放后标为 failed，**不会自动重跑**。
+
+官方参考：
+[接口概览](https://platform.minimaxi.com/docs/api-reference/api-overview)、
+[创建](https://platform.minimaxi.com/docs/api-reference/video-generation-v2-create)、
+[查询](https://platform.minimaxi.com/docs/api-reference/video-generation-v2-query)、
+[列表](https://platform.minimaxi.com/docs/api-reference/video-generation-v2-list)、
+[取消／删除](https://platform.minimaxi.com/docs/api-reference/video-generation-v2-delete)。
 
 ## 已有实测与限制
 
 历史记录：RTX A2000 12GB，CUDA 12.8，Q4 文本编码器与 VAEs。
 以下是引擎日志中的 **generate_video 耗时**，不是外部计时或稳定性能承诺：
 
-| 模型／场景 | 画布 | 采样步数 | 耗时 |
-|---|---|---|---|
-| standard／狐狸 | 640×384 | 20 | 684.41 秒 |
-| hyperflow／狐狸 | 640×384 | 6 | 239.06 秒 |
-| hyperflow／仪表盘 | 960×544 | 6 | 546.22 秒 |
-| hyperflow／熊猫 | 1088×608 | 6 | 716.31 秒 |
+| 模型／场景        | 画布      | 采样步数 | 耗时      |
+| ----------------- | --------- | -------- | --------- |
+| standard／狐狸    | 640×384  | 20       | 684.41 秒 |
+| hyperflow／狐狸   | 640×384  | 6        | 239.06 秒 |
+| hyperflow／仪表盘 | 960×544  | 6        | 546.22 秒 |
+| hyperflow／熊猫   | 1088×608 | 6        | 716.31 秒 |
 
 狐狸对照使用 124 帧和种子 42；不同模型画面不同，不能据此保证质量。
 历史完整提示词／所有参数未逐项记录，因此此表不是完整的可复现基准。
@@ -204,6 +301,7 @@ Larry Turbo LoRA 叠加。Ref2VA、Context-IR、2K 重生成不在本项目范�
 ## 测试
 
 ```bash
+python3 -m pip install -r requirements-api.txt
 python3 -m unittest discover -s tests -v
 bash -n generate.sh
 ```
@@ -226,6 +324,13 @@ bash generate.sh \
 另在 Python 3.12 和 3.13 下运行 13 个单元测试，并验证仅含仓库源码、不含本机模型
 或构建产物的临时副本也能通过测试。Python 3.10 已检查语法兼容性，
 其完整运行测试由 CI 执行；CI 尚需发布仓库后触发。
+
+新增 HTTP API 已通过 26 个测试（含实际 HTTP 鉴权、错误结构、任务生命周期、
+分页过滤、队列、图片校验、7000 字符边界和下载），仅含源码的迁移副本也通过。
+2026-11-28 另使用真实 HTTP 请求提交 HyperFlow 首帧图生视频任务：
+创建、轮询至 `succeeded`、124 帧 640×384 视频和 32 kHz 双声道音频检查、
+ffmpeg 完整解码均通过。该测试没有调用官方云端 API，测试服务结束后已停止。
+尾帧和首尾帧的参数映射有测试覆盖，但未重新进行真实 CUDA 画质验证。
 
 ## 许可证与仓库边界
 
