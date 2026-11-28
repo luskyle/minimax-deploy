@@ -13,7 +13,7 @@ from pathlib import Path
 from threading import Thread
 from typing import Any
 
-from deploy import MAX_PROMPT_CHARACTERS, GenerationBusyError, cuda_environment, generation_command, generation_lock, settings, validate_generation
+from deploy import MAX_PROMPT_CHARACTERS, GenerationBusyError, cuda_environment, generation_command, image_generation_command, generation_lock, settings, validate_generation, validate_image_generation
 
 ROOT = Path(__file__).resolve().parent
 CONFIG = settings()
@@ -40,36 +40,43 @@ def load_job(job_id: str) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def start_generation(arguments: dict[str, Any]) -> str:
+def start_generation(arguments: dict[str, Any], image: bool = False) -> str:
+    if image and arguments.keys() - {"prompt", "width", "height", "seed", "filename"}:
+        raise ValueError("Image generation accepts only prompt, width, height, seed and filename.")
     prompt = arguments.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("prompt must be a non-empty string.")
     if len(prompt) > MAX_PROMPT_CHARACTERS:
         raise ValueError(f"prompt must be no more than {MAX_PROMPT_CHARACTERS} characters.")
 
-    config = settings(arguments.get("profile"))
+    config = settings("image" if image else arguments.get("profile"))
     if config.runtime_dir != CONFIG.runtime_dir:
         raise ValueError("Runtime configuration changed; restart the MCP server before generating.")
-    frames = arguments.get("frames", 124)
-    width = arguments.get("width", 640)
-    height = arguments.get("height", 384)
+    frames = 1 if image else arguments.get("frames", 124)
+    width = arguments.get("width", 1024 if image else 640)
+    height = arguments.get("height", 1024 if image else 384)
     steps = arguments.get("steps", 6 if config.profile == "hyperflow" else 20)
     seed = arguments.get("seed", -1)
-    validate_generation(width, height, frames, steps, seed, config.profile)
+    if image:
+        validate_image_generation(width, height, seed)
+        steps = 6
+    else:
+        validate_generation(width, height, frames, steps, seed, config.profile)
 
     job_id = uuid.uuid4().hex
-    requested_name = arguments.get("filename", f"minimax-h3-{job_id[:8]}.webm")
+    suffix = ".png" if image else ".webm"
+    requested_name = arguments.get("filename", f"minimax-h3-{job_id[:8]}{suffix}")
     if not isinstance(requested_name, str) or Path(requested_name).name != requested_name:
         raise ValueError("filename must be a plain filename, not a path.")
-    if Path(requested_name).suffix.lower() != ".webm":
-        raise ValueError("filename must end in .webm so the generated stereo audio is retained.")
+    if Path(requested_name).suffix.lower() != suffix:
+        raise ValueError(f"filename must end in {suffix}.")
 
     OUTPUTS.mkdir(parents=True, exist_ok=True)
     LOGS.mkdir(parents=True, exist_ok=True)
     output = OUTPUTS / requested_name
     if output.exists():
         raise ValueError(f"Output already exists; choose another filename: {requested_name}")
-    command = generation_command(config, prompt, output, width, height, frames, steps, seed)
+    command = image_generation_command(config, prompt, output, width, height, seed) if image else generation_command(config, prompt, output, width, height, frames, steps, seed)
 
     job = {
         "id": job_id,
@@ -83,6 +90,7 @@ def start_generation(arguments: dict[str, Any]) -> str:
         "steps": steps,
         "seed": seed,
         "profile": config.profile,
+        "modality": "image" if image else "video",
         "command": command,
     }
     with generation_lock(config) as lock_fd:
@@ -180,6 +188,22 @@ def generation_status(arguments: dict[str, Any]) -> str:
 
 TOOLS = [
     {
+        "name": "generate_image",
+        "description": "Generate one local MiniMax-H3-Image PNG using CUDA and dedicated image weights. Fixed six steps; returns a job ID for generation_status. Not the cloud image-01 API.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string"},
+                "width": {"type": "integer", "minimum": 512, "maximum": 2048, "multipleOf": 32},
+                "height": {"type": "integer", "minimum": 512, "maximum": 2048, "multipleOf": 32},
+                "seed": {"type": "integer", "minimum": -1, "maximum": 2147483647},
+                "filename": {"type": "string", "description": "PNG filename saved under outputs/."},
+            },
+            "required": ["prompt"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "generate_video",
         "description": "Generate a MiniMax H3 video with stereo audio using local CUDA. Larger canvases may exhaust VRAM. Returns a job ID; poll generation_status.",
         "inputSchema": {
@@ -240,7 +264,9 @@ def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
         name = params.get("name")
         arguments = params.get("arguments", {})
         try:
-            if name == "generate_video":
+            if name == "generate_image":
+                text = start_generation(arguments, image=True)
+            elif name == "generate_video":
                 text = start_generation(arguments)
             elif name == "generation_status":
                 text = generation_status(arguments)

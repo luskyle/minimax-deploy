@@ -29,7 +29,7 @@ import warnings
 
 from PIL import Image, UnidentifiedImageError
 
-from deploy import MAX_PROMPT_CHARACTERS, GenerationBusyError, Settings, cuda_environment, generation_command, generation_lock, settings, validate_generation
+from deploy import MAX_PROMPT_CHARACTERS, GenerationBusyError, Settings, cuda_environment, generation_command, image_generation_command, generation_lock, settings, validate_generation, validate_image_generation
 
 MAX_BODY = 64 * 1024 * 1024
 WINDOW = 7 * 86400
@@ -52,6 +52,12 @@ CAPABILITIES = {
     "image_sources": ["data:image/png;base64,...", "data:image/jpeg;base64,...", "data:image/webp;base64,..."],
     "resolutions": ["local", "768P"],
     "duration_seconds": {"minimum": 5, "maximum": 15},
+    "image_generation": {
+        "model": "MiniMax-H3-Image", "profile": "image", "output": "png",
+        "width_height": {"minimum": 512, "maximum": 2048, "multiple": 32},
+        "steps": 6, "max_references": 16,
+        "routes": ["POST /local/image_generation", "GET /local/tasks", "GET /local/tasks/{task_id}", "DELETE /local/tasks/{task_id}"],
+    },
 }
 
 
@@ -200,6 +206,32 @@ def parse_request(body: Any) -> dict[str, Any]:
     }
 
 
+def parse_image_request(body: Any) -> dict[str, Any]:
+    if not isinstance(body, dict) or body.keys() - {"model", "prompt", "width", "height", "seed", "references", "response_format"}:
+        raise APIError("Image request accepts only model, prompt, width, height, seed, references, response_format.")
+    if body.get("model") != "MiniMax-H3-Image":
+        raise APIError("model must be MiniMax-H3-Image (not the cloud image-01 model).")
+    prompt = body.get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_PROMPT_CHARACTERS:
+        raise APIError(f"prompt must contain 1–{MAX_PROMPT_CHARACTERS} characters.")
+    width, height, seed = body.get("width", 1024), body.get("height", 1024), body.get("seed", -1)
+    try:
+        validate_image_generation(width, height, seed)
+    except ValueError as error:
+        raise APIError(str(error)) from error
+    refs = body.get("references", [])
+    if not isinstance(refs, list) or len(refs) > 16:
+        raise APIError("references must be a list of at most 16 PNG/JPEG/WEBP data URIs.")
+    response_format = body.get("response_format", "task")
+    if response_format not in ("task", "flat"):
+        raise APIError("response_format must be task or flat.")
+    return {
+        "config": settings("image"), "prompt": prompt.strip(), "width": width, "height": height, "seed": seed,
+        "images": {f"reference_{index}": image_bytes(url)[0] for index, url in enumerate(refs)},
+        "steps": 6, "modality": "image", "response_format": response_format,
+    }
+
+
 class VideoAPI:
     def __init__(self, config: Settings, base_url: str, token: str):
         if len(token) < 16:
@@ -237,6 +269,15 @@ class VideoAPI:
                 "created_at": row["created_at"], "updated_at": row["updated_at"]}
 
     def public_task(self, task: dict[str, Any]) -> dict[str, Any]:
+        if task.get("modality") == "image":
+            result = {key: task[key] for key in ("id", "status", "created_at", "updated_at")}
+            result.update(model="MiniMax-H3-Image", modality="image", task_type="generation",
+                          local={"profile": "image", "width": task["width"], "height": task["height"], "steps": 6})
+            if task["status"] == "succeeded":
+                result["content"] = {"url": f"{self.base_url}/local/files/{task['id']}", "mime_type": "image/png"}
+            if task["status"] == "failed":
+                result["error"] = {"code": "local_generation_failed", "message": task.get("error", "Generation failed.")}
+            return result
         result = {name: task[name] for name in (
             "id", "status", "created_at", "updated_at", "resolution", "duration", "ratio",
         )}
@@ -254,19 +295,22 @@ class VideoAPI:
             result["error"] = {"code": "local_generation_failed", "message": task.get("error", "Generation failed.")}
         return result
 
-    def create(self, body: Any) -> dict[str, str]:
-        request = parse_request(body)
+    def create(self, body: Any, image: bool = False) -> dict[str, str]:
+        request = parse_image_request(body) if image else parse_request(body)
         config = request.pop("config")
         images = request.pop("images")
         if config.runtime_dir != self.config.runtime_dir:
             raise APIError("Runtime configuration changed; restart the API server.")
         task_id = uuid.uuid4().hex
-        output = self.directory / task_id / "output.webm"
+        output = self.directory / task_id / ("output.png" if image else "output.webm")
         extra = []
         for role in images:
-            extra.extend(["--init-img" if role == "first_frame" else "--end-img", str(output.parent / f"{role}.png")])
+            flag = "--ref-image" if image else "--init-img" if role == "first_frame" else "--end-img"
+            extra.extend([flag, str(output.parent / f"{role}.png")])
         try:
-            command = generation_command(
+            command = image_generation_command(
+                config, request["prompt"], output, request["width"], request["height"], request["seed"],
+            ) + extra if image else generation_command(
                 config, request["prompt"], output, request["width"], request["height"],
                 request["frames"], request["steps"], request["seed"], extra,
             )
@@ -280,8 +324,8 @@ class VideoAPI:
                 raise APIError("Local queue is full; retry after a task completes.", 429)
             output.parent.mkdir()
             try:
-                for role, image in images.items():
-                    (output.parent / f"{role}.png").write_bytes(image)
+                for role, image_data in images.items():
+                    (output.parent / f"{role}.png").write_bytes(image_data)
                 db.execute("INSERT INTO tasks VALUES (?,?,?,?,?)", (task_id, "queued", now, now, json.dumps(data)))
             except (OSError, sqlite3.Error):
                 for image_path in output.parent.iterdir():
@@ -296,7 +340,7 @@ class VideoAPI:
         result = self.public_task(task)
         return {"task": result} if task["response_format"] == "task" else result
 
-    def list_tasks(self, parameters: dict[str, list[str]]) -> dict[str, Any]:
+    def list_tasks(self, parameters: dict[str, list[str]], include_images: bool = False) -> dict[str, Any]:
         allowed = {"page_num", "page_size", "filter.status", "filter.task_ids"}
         if parameters.keys() - allowed:
             raise APIError("Unknown query parameter.")
@@ -321,6 +365,8 @@ class VideoAPI:
             ).fetchall()
             tasks = [self.load(row["id"], db) for row in rows]
         tasks = [task for task in tasks if (status is None or task["status"] == status) and (not ids or task["id"] in ids)]
+        if not include_images:
+            tasks = [task for task in tasks if task.get("modality", "video") == "video"]
         start = (page - 1) * size
         return {"items": [self.public_task(task) for task in tasks[start:start + size]], "total": len(tasks)}
 
@@ -439,7 +485,7 @@ def handler(api: VideoAPI) -> type[BaseHTTPRequestHandler]:
                 path = url.path
                 if self.command == "GET" and path == "/local/capabilities":
                     self.respond(200, CAPABILITIES)
-                elif self.command == "POST" and path == "/v2/video_generation":
+                elif self.command == "POST" and path in ("/v2/video_generation", "/local/image_generation"):
                     if self.headers.get_content_type() != "application/json":
                         raise APIError("Content-Type must be application/json.", 415)
                     if self.headers.get("Transfer-Encoding"):
@@ -457,7 +503,13 @@ def handler(api: VideoAPI) -> type[BaseHTTPRequestHandler]:
                         body = json.loads(raw)
                     except (UnicodeDecodeError, json.JSONDecodeError) as error:
                         raise APIError(f"Invalid JSON: {error}") from error
-                    self.respond(200, api.create(body))
+                    self.respond(200, api.create(body, image=path == "/local/image_generation"))
+                elif self.command == "GET" and path == "/local/tasks":
+                    self.respond(200, api.list_tasks(parse_qs(url.query, keep_blank_values=True), include_images=True))
+                elif self.command == "GET" and path.startswith("/local/tasks/"):
+                    self.respond(200, api.query(path.removeprefix("/local/tasks/")))
+                elif self.command == "DELETE" and path.startswith("/local/tasks/"):
+                    self.respond(200, api.delete(path.removeprefix("/local/tasks/")))
                 elif self.command == "GET" and path == "/v2/query/video_generation":
                     self.respond(200, api.list_tasks(parse_qs(url.query, keep_blank_values=True)))
                 elif self.command == "GET" and path.startswith("/v2/query/video_generation/"):
@@ -468,9 +520,9 @@ def handler(api: VideoAPI) -> type[BaseHTTPRequestHandler]:
                     output = api.output(path.removeprefix("/local/files/"))
                     with output.open("rb") as file:
                         self.send_response(200)
-                        self.send_header("Content-Type", "video/webm")
+                        self.send_header("Content-Type", "image/png" if output.suffix == ".png" else "video/webm")
                         self.send_header("Content-Length", str(output.stat().st_size))
-                        self.send_header("Content-Disposition", 'attachment; filename="output.webm"')
+                        self.send_header("Content-Disposition", f'attachment; filename="{output.name}"')
                         self.end_headers()
                         while chunk := file.read(1024 * 1024):
                             self.wfile.write(chunk)

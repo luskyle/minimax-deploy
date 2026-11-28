@@ -74,6 +74,69 @@ class DeploymentTests(unittest.TestCase):
             self.assertEqual(config.model_dir, self.root / "weights")
         self.assertEqual(deploy.settings().profile, "standard")
 
+    def test_image_command_uses_dedicated_models_and_rejects_invalid_requests(self):
+        config = deploy.settings("image")
+        output = self.root / "image.png"
+        with self.assertRaisesRegex(ValueError, "Missing or empty"):
+            deploy.image_generation_command(config, "fox", output)
+        for path in deploy.model_paths(config):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"image fixture")
+        self.config.video_vae.unlink()
+        self.config.audio_vae.unlink()
+        reference = self.root / "reference.png"
+        reference.write_bytes(b"reference fixture")
+        command = deploy.image_generation_command(config, "edit <Picture 1>", output, references=[reference])
+        for flag, value in {
+            "--mode": "img_gen", "--diffusion-model": str(config.image_model),
+            "--vae": str(config.image_vae), "--llm": str(config.text_encoder),
+            "--sigmas": "minimax-h3-image", "--steps": "6", "--sampling-method": "euler",
+            "--ref-image": str(reference),
+        }.items():
+            self.assertEqual(command[command.index(flag) + 1], value)
+        self.assertNotIn("--audio-vae", command)
+        self.assertNotIn("--video-frames", command)
+        for changes in ({"width": 480}, {"width": 513}, {"height": 2080}, {"seed": True},
+                        {"references": [reference] * 17}, {"references": [self.root / "missing.png"]}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                deploy.image_generation_command(config, "fox", output, **changes)
+        for width in (512, 2048):
+            deploy.image_generation_command(config, "fox", output, width=width)
+        with self.assertRaises(ValueError):
+            deploy.image_generation_command(config, "fox", self.root / "image.webm")
+        output.write_bytes(b"keep")
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            deploy.image_generation_command(config, "fox", output)
+        self.assertEqual(output.read_bytes(), b"keep")
+
+    def test_image_manifest_is_opt_in_and_shares_only_the_text_encoder(self):
+        with patch.object(deploy, "ROOT", Path(__file__).resolve().parent.parent):
+            images = deploy.manifest("image")
+            videos = deploy.manifest("all")
+        self.assertEqual(len(images), 3)
+        self.assertEqual(len(videos), 5)
+        shared = {item.path for item in images} & {item.path for item in videos}
+        self.assertEqual(shared, {"text_encoders/qwen3vl_32b_minimax_h3-Q4_K_M.gguf"})
+
+    def test_mcp_image_worker_reuses_status_and_shared_lock(self):
+        for path in deploy.model_paths(deploy.settings("image")):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"fixture")
+        with deploy.generation_lock(self.config), self.assertRaises(deploy.GenerationBusyError):
+            mcp_server.start_generation({"prompt": "fox"}, image=True)
+        with self.assertRaises(ValueError):
+            mcp_server.start_generation({"prompt": "fox", "steps": 20}, image=True)
+        response = json.loads(mcp_server.start_generation({"prompt": "fox"}, image=True))
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            job = json.loads(mcp_server.generation_status(response))
+            if job["status"] != "running":
+                break
+            time.sleep(0.05)
+        self.assertEqual(job["status"], "completed", job)
+        self.assertEqual(Path(job["output"]).suffix, ".png")
+        self.assertEqual(mcp_server.load_job(response["job_id"])["modality"], "image")
+
     def test_invalid_parameters_and_incompatible_schedule(self):
         for changes in ({"frames": 25}, {"frames": 125}, {"width": 641}, {"steps": True}, {"seed": -2}):
             with self.subTest(changes=changes), self.assertRaises(ValueError):

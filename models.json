@@ -24,7 +24,7 @@
     "remote_path": "qwen3vl_32b_minimax_h3-Q4_K_M.gguf",
     "size": 18218065024,
     "sha256": "11e6efe70a57ce7f4838c47bdbd1a1c4b8ce10e2b7747f1b065990b70f4b05fc",
-    "profiles": ["standard", "hyperflow"]
+    "profiles": ["standard", "hyperflow", "image"]
   },
   {
     "path": "vae/minimax_h3_video_vae_fp16.safetensors",
@@ -43,5 +43,23 @@
     "size": 605254808,
     "sha256": "8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48",
     "profiles": ["standard", "hyperflow"]
+  },
+  {
+    "path": "diffusion_models/minimax_h3_image_pruned-Q4_K_M.gguf",
+    "repo": "unsloth/MiniMax-H3-Image-GGUF",
+    "revision": "0d25c7349e007529691bbc0f4426b579fce7de01",
+    "remote_path": "minimax_h3_image_pruned-Q4_K_M.gguf",
+    "size": 12721119968,
+    "sha256": "ef784687ff25a974191d00f941388060ef971286fbd2e98b2769fa78c8d599a8",
+    "profiles": ["image"]
+  },
+  {
+    "path": "vae/minimax_h3_image_vae_fp16.safetensors",
+    "repo": "Comfy-Org/MiniMax-H3-Image",
+    "revision": "a70325ac34ca5c0c83df578bb5e02237460c1d8d",
+    "remote_path": "vae/minimax_h3_image_vae_fp16.safetensors",
+    "size": 1168505312,
+    "sha256": "d80e9c2e5cfc9844869961ff5a58c9a9e52182df6bfb30b26018dd7f348721af",
+    "profiles": ["image"]
   }
 ]

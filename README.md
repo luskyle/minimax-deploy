@@ -1,8 +1,9 @@
 # MiniMax H3 本地部署（CUDA-only）
 
 使用 NVIDIA CUDA 和 [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)
-在本地运行社区剪枝／量化的 **MiniMax H3 FL2VA 视频与音频生成模型**。
-提供命令行、模型下载校验、可选 MCP Agent 工具和本地视频 HTTP API；
+在本地运行社区剪枝／量化的 **MiniMax H3 FL2VA 视频与音频生成模型**，
+以及独立的 **MiniMax-H3-Image 图片生成模型**。
+提供命令行、模型下载校验、可选 MCP Agent 工具和本地异步 HTTP API；
 不是 MiniMax 聊天模型或官方云服务。
 **仅支持 Linux + NVIDIA CUDA，不提供 Vulkan 后端。**
 
@@ -71,7 +72,68 @@ CUDA_HOME="$PWD/build-deps/cuda-12.8" python3 deploy.py build --jobs 2
 
 这里的 Toolkit 只是现有机器的安装位置，仓库不分发它或任何编译好的二进制。
 
-## 生成预设
+## 本地图片生成
+
+图片使用独立的 MiniMax-H3-Image Q4_K_M 扩散权重和图片 VAE，复用已安装的
+H3 Qwen3-VL-32B 文本编码器；**视频 VAE 和 P-H3-Image VAE 均不能替代图片 VAE**。
+无需云端 API Key。不是旧版云模型 `image-01`，也不提供云端扩写、Context-IR 或批量出图。
+
+**下载前请阅读 [MiniMax-H3-Image 许可证](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/main/LICENSE)**。
+它与视频模型的许可证不同，包含地域限制（排除欧盟、英国、韩国、美国）；
+对第三方提供托管服务或年收入超过 100 万美元需事先获得书面授权。
+`--accept-license` 表示你已阅读并确认具备使用资格，不替代授权，仓库不分发模型权重。
+
+```bash
+python3 deploy.py download --profile image --accept-license
+python3 deploy.py doctor --profile image --checksum
+python3 deploy.py generate-image "A red fox sitting in a snowy forest, soft daylight" \
+  outputs/fox.png --width 1024 --height 1024 --seed 42
+
+# 可重复 --ref-image，最多 16 张；提示词按顺序引用 <Picture 1> 等。
+python3 deploy.py generate-image "Edit <Picture 1>. Add a blue scarf to the fox." \
+  outputs/fox-edited.png --ref-image outputs/fox.png --seed 42
+```
+
+- 固定 6 步、Euler、CFG 1、`minimax-h3-image` sigma，单张 PNG，无音频与 FFmpeg 依赖。
+- 宽高各为 **512–2048 的 32 的倍数**；默认 1024×1024，尺寸和参考图增加会提高内存需求。
+  允许的尺寸不代表显存一定足够，不承诺 4K；失败会报错，不静默缩小。
+- 新增图片权重约 **12.9 GiB**；未安装共享文本编码器时还需约 17 GiB。
+  `download --profile all` **仍仅下载两套视频模型**，不会自动加入图片。
+- 图片路径可由 `image_model`／`image_vae` 配置或
+  `MINIMAX_H3_IMAGE_MODEL`／`MINIMAX_H3_IMAGE_VAE` 环境变量覆盖；
+  不继承视频的 `diffusion_model` 覆盖。`inspect` 返回图片能力和解析后的路径。
+- 图片和视频共用生成锁，一次一个 GPU 任务。MCP 新增 `generate_image`，
+  参数为 `prompt/width/height/seed/filename`，通过原有 `generation_status` 查询。
+- 桌面 UI 的「创作类型」选择图片；设置页独立显示图片就绪状态、路径、诊断与下载。
+  UI 当前提供文生图，参考图编辑使用 CLI 或下面的 HTTP 扩展。
+
+实机验证：RTX A2000 12GB、上述 Q4 权重、1024×1024、六步、seed 42，
+桌面文生图约 28 秒（含进程启动），HTTP 单参考图编辑约 119 秒。
+已验证完整 PNG 解码、桌面预览／画布和鉴权下载；耗时仅为单次样例，不保证其他画幅、
+提示词或多参考图的速度与显存需求。
+
+### 图片 HTTP 接口（本地扩展，非官网云端协议）
+
+按下方 HTTP API 章节启动服务并配置 Bearer token，然后：
+
+```bash
+curl http://127.0.0.1:8080/local/image_generation \
+  -H "Authorization: Bearer $MINIMAX_LOCAL_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"MiniMax-H3-Image","prompt":"A fox in the snow","width":1024,"height":1024,"seed":42}'
+```
+
+返回 `{"task_id":"..."}`；`GET /local/tasks/{task_id}` 返回 `{"task":{...}}`，
+创建时可指定 `response_format: "flat"`。状态与原有视频任务一致，成功后
+`content.url` 指向需相同鉴权的 PNG 下载地址，`content.mime_type` 为 `image/png`。
+`GET /local/tasks` 列出图片和视频，支持原有分页／状态／ID 过滤；
+原 `/v2/query/video_generation` 列表只包含视频。
+`DELETE /local/tasks/{task_id}` 复用视频任务的取消／删除规则。
+请求可带 `references`（最多 16 个 PNG/JPEG/WEBP base64 data URI；
+沿用 HTTP 输入图片大小和比例限制，不请求远程 URL）。
+不接受 `n`、可变步数、时长或云端模型名。图片请求与视频共用持久队列和并发限制。
+
+## 生成预设（视频）
 
 | 预设                 | 扩散模型                      | 默认采样                                    |
 | -------------------- | ----------------------------- | ------------------------------------------- |
@@ -172,6 +234,8 @@ Agent 可调用：
 
 - `generate_video`：传入 `prompt`，可选 `profile`、`filename`、
   `width`、`height`、`frames`、`steps` 和 `seed`，立即返回 `job_id`。
+- `generate_image`：传入 `prompt`，可选 PNG `filename`、`width`、`height` 和 `seed`；
+  固定六步，需安装独立图片权重，返回同样的 `job_id`。
 - `generation_status`：用 `job_id` 查询 `running`／`completed`／`failed`，
   读取错误或最近日志。
 

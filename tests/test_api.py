@@ -54,6 +54,68 @@ class VideoAPITests(unittest.TestCase):
             **changes,
         }
 
+    def test_image_http_lifecycle_reference_queue_and_authenticated_png(self):
+        for path in deploy.model_paths(deploy.settings("image")):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"fixture")
+        buffer = BytesIO()
+        Image.new("RGB", (512, 512), "red").save(buffer, format="PNG")
+        payload = buffer.getvalue()
+        self.cli.write_text(
+            "#!/usr/bin/env python3\nimport pathlib,sys\n"
+            f"pathlib.Path(sys.argv[sys.argv.index('--output')+1]).write_bytes({payload!r})\n"
+        )
+        server = ThreadingHTTPServer(("127.0.0.1", 0), api_server.handler(self.api))
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+
+        def http(method, route, body=None, authorized=True):
+            connection = HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+            headers = {"Content-Type": "application/json"}
+            if authorized:
+                headers["Authorization"] = f"Bearer {self.api.token}"
+            connection.request(method, route, json.dumps(body) if body else None, headers)
+            response = connection.getresponse()
+            result = response.status, response.getheader("Content-Type"), response.read()
+            connection.close()
+            return result
+
+        body = {"model": "MiniMax-H3-Image", "prompt": "edit <Picture 1>",
+                "references": ["data:image/png;base64," + base64.b64encode(payload).decode()]}
+        status, _, data = http("POST", "/local/image_generation", body)
+        self.assertEqual(status, 200, data)
+        task_id = json.loads(data)["task_id"]
+        with self.api.database() as db:
+            command = self.api.load(task_id, db)["command"]
+        self.assertIn("--ref-image", command)
+        self.assertTrue(Path(command[command.index("--ref-image") + 1]).is_file())
+        self.assertEqual(self.api.list_tasks({})["total"], 0)
+        self.assertEqual(json.loads(http("GET", "/local/tasks")[2])["total"], 1)
+        with deploy.generation_lock(self.config):
+            self.assertFalse(self.api.run_once())
+        self.assertTrue(self.api.run_once())
+        result = json.loads(http("GET", f"/local/tasks/{task_id}")[2])["task"]
+        self.assertEqual(result["status"], "succeeded")
+        self.assertEqual(result["modality"], "image")
+        self.assertNotIn("duration", result)
+        self.assertEqual(http("GET", f"/local/files/{task_id}"), (200, "image/png", payload))
+        self.assertEqual(http("GET", f"/local/files/{task_id}", authorized=False)[0], 401)
+        self.assertEqual(http("DELETE", f"/local/tasks/{task_id}")[0], 200)
+
+    def test_image_invalid_fields_and_missing_weights_create_no_tasks(self):
+        body = {"model": "MiniMax-H3-Image", "prompt": "fox"}
+        for change in ({"width": 511}, {"height": 2049}, {"seed": True}, {"model": "image-01"},
+                       {"steps": 20}, {"references": ["https://example.test/image.png"]},
+                       {"references": [None] * 17}, {"response_format": "url"}):
+            with self.subTest(change=change), self.assertRaises(api_server.APIError):
+                self.api.create({**body, **change}, image=True)
+        with self.assertRaisesRegex(api_server.APIError, "Missing or empty"):
+            self.api.create(body, image=True)
+        self.assertEqual(self.api.list_tasks({}, include_images=True)["total"], 0)
+
     def task(self, body=None):
         task_id = self.api.create(body or self.request_body())["task_id"]
         return task_id

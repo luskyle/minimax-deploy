@@ -24,6 +24,7 @@ MAX_PROMPT_CHARACTERS = 7000
 MODEL_NAMES = {
     "standard": "minimax_h3_fl2va_pruned-Q4_K_M.gguf",
     "hyperflow": "minimax_h3_fl2va_hyperflow_flash_14b-Q4_K_M.gguf",
+    "image": "minimax_h3_image_pruned-Q4_K_M.gguf",
 }
 
 
@@ -43,6 +44,8 @@ class Settings:
     text_encoder: Path
     video_vae: Path
     audio_vae: Path
+    image_model: Path
+    image_vae: Path
 
 
 def settings(profile: str | None = None) -> Settings:
@@ -52,7 +55,7 @@ def settings(profile: str | None = None) -> Settings:
         raise ValueError("config.local.json must be an object with string values.")
     allowed = {
         "profile", "model_dir", "source_dir", "build_dir", "sd_cli", "runtime_dir",
-        "diffusion_model", "text_encoder", "video_vae", "audio_vae",
+        "diffusion_model", "text_encoder", "video_vae", "audio_vae", "image_model", "image_vae",
     }
     if config.keys() - allowed:
         raise ValueError(f"Unknown configuration keys: {sorted(config.keys() - allowed)}")
@@ -67,8 +70,8 @@ def settings(profile: str | None = None) -> Settings:
         return (ROOT / candidate).resolve() if not candidate.is_absolute() else candidate.resolve()
 
     selected = profile if profile is not None else value("profile", "standard")
-    if selected not in PROFILES:
-        raise ValueError("profile must be standard or hyperflow.")
+    if selected not in (*PROFILES, "image"):
+        raise ValueError("profile must be standard, hyperflow or image.")
     models = path("model_dir", ROOT / "models")
     source = path("source_dir", ROOT / "stable-diffusion.cpp")
     build = path("build_dir", source / "build-cuda")
@@ -79,10 +82,14 @@ def settings(profile: str | None = None) -> Settings:
         path("text_encoder", models / "text_encoders/qwen3vl_32b_minimax_h3-Q4_K_M.gguf"),
         path("video_vae", models / "vae/minimax_h3_video_vae_fp16.safetensors"),
         path("audio_vae", models / "vae/minimax_h3_audio_vae_fp32.safetensors"),
+        path("image_model", models / "diffusion_models" / MODEL_NAMES["image"]),
+        path("image_vae", models / "vae/minimax_h3_image_vae_fp16.safetensors"),
     )
 
 
 def model_paths(config: Settings) -> tuple[Path, ...]:
+    if config.profile == "image":
+        return config.image_model, config.text_encoder, config.image_vae
     return config.diffusion_model, config.text_encoder, config.video_vae, config.audio_vae
 
 
@@ -102,6 +109,11 @@ def inspect_configuration(config: Settings) -> dict:
             "frames": {"min": 124, "max": 345, "multiple": 17, "offset": 5},
             "max_prompt_characters": MAX_PROMPT_CHARACTERS,
             "first_frame": True, "last_frame": True, "audio_generated": True,
+            "image_generation": {
+                "model": "MiniMax-H3-Image", "profile": "image", "steps": 6,
+                "width_height": {"min": 512, "max": 2048, "multiple": 32},
+                "format": "png", "reference_images": 16,
+            },
         },
     }
 
@@ -166,6 +178,49 @@ def generation_command(
     if config.profile == "hyperflow":
         command += ["--sampling-method", "euler", "--sigmas", "hyperflow-h3-flash-6"]
     return command + extra
+
+
+def validate_image_generation(width: int, height: int, seed: int) -> None:
+    for name, value in (("width", width), ("height", height)):
+        if isinstance(value, bool) or not isinstance(value, int) or not 512 <= value <= 2048 or value % 32:
+            raise ValueError(f"image {name} must be a multiple of 32 between 512 and 2048.")
+    if isinstance(seed, bool) or not isinstance(seed, int) or not -1 <= seed <= 2**31 - 1:
+        raise ValueError("seed must be -1 or a non-negative 32-bit integer.")
+
+
+def image_generation_command(
+    config: Settings, prompt: str, output: Path, width: int = 1024, height: int = 1024,
+    seed: int = -1, references: list[Path] | None = None,
+) -> list[str]:
+    if config.profile != "image":
+        raise ValueError("Image generation requires the image profile and its dedicated model/VAE.")
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_PROMPT_CHARACTERS:
+        raise ValueError(f"prompt must contain 1–{MAX_PROMPT_CHARACTERS} characters.")
+    validate_image_generation(width, height, seed)
+    if output.suffix.lower() != ".png" or "%" in str(output):
+        raise ValueError("Image output must be a single .png path without printf placeholders.")
+    if output.exists():
+        raise ValueError(f"Output already exists; choose another filename: {output}")
+    if not config.sd_cli.is_file() or not os.access(config.sd_cli, os.X_OK):
+        raise ValueError(f"Inference executable not found or not executable: {config.sd_cli}. Run deploy.py build.")
+    require_models(config)
+    references = references or []
+    if len(references) > 16:
+        raise ValueError("At most 16 reference images are supported.")
+    command = [
+        str(config.sd_cli), "--mode", "img_gen", "--diffusion-model", str(config.image_model),
+        "--llm", str(config.text_encoder), "--vae", str(config.image_vae),
+        "--prompt", prompt.strip(), "--output", str(output), "--width", str(width), "--height", str(height),
+        "--steps", "6", "--seed", str(seed), "--cfg-scale", "1.0",
+        "--sampling-method", "euler", "--sigmas", "minimax-h3-image", "--rng", "cpu",
+        "--backend", "te=cpu,diffusion=cuda0,vae=cuda0", "--offload-to-cpu",
+        "--vae-tiling", "--flash-attn", "off,diffusion=on",
+    ]
+    for reference in references:
+        if not reference.is_file() or reference.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
+            raise ValueError(f"Reference must be an existing PNG/JPEG/WEBP file: {reference}")
+        command += ["--ref-image", str(reference.resolve())]
+    return command
 
 
 @contextmanager
@@ -255,7 +310,9 @@ class Model:
 
 def manifest(profile: str) -> list[Model]:
     entries = json.loads((ROOT / "models.json").read_text(encoding="utf-8"))
-    return [Model(**entry) for entry in entries if profile == "all" or profile in entry["profiles"]]
+    return [Model(**entry) for entry in entries if (
+        (profile == "all" and any(name in PROFILES for name in entry["profiles"])) or profile in entry["profiles"]
+    )]
 
 
 def verify_model(path: Path, model: Model, checksum: bool) -> None:
@@ -346,11 +403,15 @@ def doctor(config: Settings, checksum: bool) -> int:
         existing = existing.parent
     print(f"Free disk space: {shutil.disk_usage(existing).free / 1024**3:.1f} GiB")
     entries = {model.path: model for model in manifest(config.profile)}
-    for path, relative in zip(model_paths(config), (
+    relative_paths = (
         f"diffusion_models/{MODEL_NAMES[config.profile]}",
         "text_encoders/qwen3vl_32b_minimax_h3-Q4_K_M.gguf",
         "vae/minimax_h3_video_vae_fp16.safetensors", "vae/minimax_h3_audio_vae_fp32.safetensors",
-    )):
+    ) if config.profile != "image" else (
+        f"diffusion_models/{MODEL_NAMES['image']}",
+        "text_encoders/qwen3vl_32b_minimax_h3-Q4_K_M.gguf", "vae/minimax_h3_image_vae_fp16.safetensors",
+    )
+    for path, relative in zip(model_paths(config), relative_paths):
         try:
             verify_model(path, entries[relative], checksum)
             print(f"OK ({'SHA256' if checksum else 'size only'}): {path.name}")
@@ -369,13 +430,21 @@ def main() -> int:
     build_parser.add_argument("--jobs", type=int, default=2)
     build_parser.add_argument("--cuda-architectures")
     download_parser = subparsers.add_parser("download", help="Resume downloads and verify size/SHA256")
-    download_parser.add_argument("--profile", choices=(*PROFILES, "all"))
+    download_parser.add_argument("--profile", choices=(*PROFILES, "image", "all"))
     download_parser.add_argument("--accept-license", action="store_true")
     doctor_parser = subparsers.add_parser("doctor", help="Check CUDA, memory, disk and model files")
-    doctor_parser.add_argument("--profile", choices=PROFILES)
+    doctor_parser.add_argument("--profile", choices=(*PROFILES, "image"))
     doctor_parser.add_argument("--checksum", action="store_true")
     inspect_parser = subparsers.add_parser("inspect", help="Print effective configuration and capabilities as JSON; no GPU or model access")
-    inspect_parser.add_argument("--profile", choices=PROFILES)
+    inspect_parser.add_argument("--profile", choices=(*PROFILES, "image"))
+    image_parser = subparsers.add_parser("generate-image", help="Generate a PNG with the dedicated MiniMax-H3-Image model")
+    image_parser.add_argument("prompt")
+    image_parser.add_argument("output", nargs="?")
+    image_parser.add_argument("--width", type=int, default=1024)
+    image_parser.add_argument("--height", type=int, default=1024)
+    image_parser.add_argument("--seed", type=int, default=-1)
+    image_parser.add_argument("--ref-image", type=Path, action="append", default=[])
+    image_parser.add_argument("--dry-run", action="store_true")
     generate_parser = subparsers.add_parser("generate", help="Generate a WebM with CUDA")
     generate_parser.add_argument("prompt")
     generate_parser.add_argument("output", nargs="?")
@@ -390,7 +459,7 @@ def main() -> int:
     if extra and args.action != "generate":
         parser.error(f"unrecognized arguments: {' '.join(extra)}")
     profile = getattr(args, "profile", None)
-    config = settings(None if profile == "all" else profile)
+    config = settings("image" if args.action == "generate-image" else None if profile == "all" else profile)
     if args.action == "inspect":
         print(json.dumps(inspect_configuration(config)))
     elif args.action == "build":
@@ -400,8 +469,9 @@ def main() -> int:
     elif args.action == "doctor":
         return doctor(config, args.checksum)
     else:
-        output = Path(args.output).expanduser().resolve() if args.output else config.runtime_dir / "output.webm"
-        command = generation_command(
+        image = args.action == "generate-image"
+        output = Path(args.output).expanduser().resolve() if args.output else config.runtime_dir / ("output.png" if image else "output.webm")
+        command = image_generation_command(config, args.prompt, output, args.width, args.height, args.seed, args.ref_image) if image else generation_command(
             config, args.prompt, output, args.width, args.height, args.video_frames, args.steps, args.seed, extra,
         )
         if args.dry_run:
