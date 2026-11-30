@@ -106,6 +106,10 @@ python3 deploy.py generate-image "Edit <Picture 1>. Add a blue scarf to the fox.
   参数为 `prompt/width/height/seed/filename`，通过原有 `generation_status` 查询。
 - 桌面 UI 的「创作类型」选择图片；设置页独立显示图片就绪状态、路径、诊断与下载。
   UI 当前提供文生图，参考图编辑使用 CLI 或下面的 HTTP 扩展。
+- Studio 新草稿默认视频，创作类型使用横向单选框；历史画面可确认清空旧作品后修改并重新生成。
+  创作聊天助手另接本机 Ollama，推荐 Qwen3 8B，使用 CPU 避免争抢 H3 显存。
+  它能扩写提示词和规划分镜，不会自动生成作品；聊天模型需另行安装，
+  不能复用 H3 的文本编码器。配置与安装步骤见 [Studio 说明](./mmax-video/README.md#本地创作助手)。
 
 实机验证：RTX A2000 12GB、上述 Q4 权重、1024×1024、六步、seed 42，
 桌面文生图约 28 秒（含进程启动），HTTP 单参考图编辑约 119 秒。
@@ -132,6 +136,54 @@ curl http://127.0.0.1:8080/local/image_generation \
 请求可带 `references`（最多 16 个 PNG/JPEG/WEBP base64 data URI；
 沿用 HTTP 输入图片大小和比例限制，不请求远程 URL）。
 不接受 `n`、可变步数、时长或云端模型名。图片请求与视频共用持久队列和并发限制。
+
+## 项目内的聊天模型
+
+聊天模型与图像／视频模型一起保存在本项目，**不使用用户目录的全局 Ollama 模型库**：
+
+- Ollama Linux x64 运行时：`build-deps/ollama/bin/ollama` 及同目录下的 `lib/`。
+- Qwen3 8B 权重和清单：`models/assistant/`（Ollama 的 blobs／manifests 格式）。
+- Ollama 运行身份文件：`build-deps/ollama/home/`，同样位于项目内，不写入全局用户模型库。
+- 项目启动入口：[assistant.sh](./assistant.sh)，固定本机 `127.0.0.1:11434`、
+  项目模型目录、禁用云功能和 GPU；不改变原有 H3 生成配置或锁。
+  运行时和权重不提交 Git，也不打进 Studio 安装包。
+
+运行时使用 [Ollama v0.40.19 官方 Linux x64 包](https://github.com/ollama/ollama/releases/download/v0.40.19/ollama-linux-amd64.tar.zst)，
+发布方 SHA256 为 `8eb99f9dd91c82f4c51a2c891415bfbdf07bd43f627d82514c47dfd613d2070f`。
+在项目根目录下载、校验并解压：
+
+```bash
+mkdir -p build-deps/ollama models/assistant
+curl -fL -o build-deps/ollama-linux-amd64.tar.zst.part \
+  https://github.com/ollama/ollama/releases/download/v0.40.19/ollama-linux-amd64.tar.zst
+echo '8eb99f9dd91c82f4c51a2c891415bfbdf07bd43f627d82514c47dfd613d2070f  build-deps/ollama-linux-amd64.tar.zst.part' | sha256sum -c -
+tar --zstd -xf build-deps/ollama-linux-amd64.tar.zst.part -C build-deps/ollama
+
+# 终端一：启动本项目的助手服务。
+# 下载需要代理时，在 serve 前设置 HTTPS_PROXY=http://127.0.0.1:7897；
+# 代理端口按自己的配置修改，本机请求通过 NO_PROXY 绕过代理。
+bash assistant.sh serve
+
+# 终端二：先阅读 Qwen3 模型许可证，再下载到本项目。
+bash assistant.sh pull qwen3:8b
+bash assistant.sh list
+```
+
+`pull` 由正在运行的服务下载并验证模型；必须启动**本项目**的 `serve`，
+否则已有的全局服务可能把权重写入其他目录。若 11434 已被占用，不要结束他人的服务，
+先确认服务所属部署。Studio 设置里的地址与模型分别为 `http://127.0.0.1:11434` 和 `qwen3:8b`，
+点击「检查本地模型」验证；完整创作流程见上面的 Studio 说明。
+
+需要在桌面登录后常驻时，可用当前用户的 systemd 服务调用
+`/usr/bin/bash /你的部署路径/assistant.sh serve`，而不是系统级 Ollama 服务。
+服务的 `WorkingDirectory` 应指向部署根目录；下载需要代理时在该服务中配置 `HTTPS_PROXY`，
+不要给本机聊天请求配置远程代理。移动项目后需更新服务的路径。
+
+实机验证：项目内 Qwen3 8B Q4_K_M、Ollama v0.40.19，通过打包后的 Studio 请求，
+未开启思考输出时，三个视频分镜约 31 秒，多轮修改为单张图片提示词约 13 秒。
+启用流式思考后，本机桌面端复测分别约 65 秒和 38 秒，具体耗时随描述与输出长度变化。已验证返回格式、
+一键填入提示词及不自动生成作品；推理期间直接检查 NVIDIA 进程，助手及其子进程没有使用 GPU。
+回复后模型卸载、服务保留。耗时仅为单次样例，不保证其他请求的速度。
 
 ## 生成预设（视频）
 
